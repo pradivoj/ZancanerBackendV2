@@ -153,6 +153,13 @@ namespace BackendV2.Services
 
                                 // Add the column to the record dictionary with a camelCase key
                                 var camelKey = Char.ToLowerInvariant(name[0]) + name.Substring(1);
+
+                                // Fix typo in field name to match external API expectation
+                                if (camelKey == "tocaccoUnitMeasure")
+                                {
+                                    camelKey = "tobaccoUnitMeasure";
+                                }
+
                                 record[camelKey] = val;
                             }
 
@@ -291,7 +298,7 @@ namespace BackendV2.Services
                                  else
                                  {
                                      var respText = await response.Content.ReadAsStringAsync(stoppingToken);
-                                     errorMsg = respText;
+                                     errorMsg = $"StatusCode: {response.StatusCode}, Response: {respText}";
                                      _logger.LogError("Failed to send order {Order}. StatusCode: {StatusCode}. Response: {Response}", productionOrderStr, response.StatusCode, respText);
                                  }
                                 }

@@ -174,5 +174,176 @@ namespace BackendV2.Controllers
         /// </summary>
         [HttpGet]
         public Task<IActionResult> Get() => Ready();
+
+        /// <summary>
+        /// Verifica el estado de la API de TOTVS
+        /// </summary>
+        [HttpGet("totvs")]
+        public async Task<IActionResult> CheckTOTVS()
+        {
+            var result = new Dictionary<string, object>
+            {
+                ["timestamp"] = DateTime.UtcNow,
+                ["service"] = "TOTVS API"
+            };
+
+            try
+            {
+                var baseUrl = _configuration.GetValue<string>("TOTVSApi:BaseUrl");
+                var username = _configuration.GetValue<string>("TOTVSApi:Username");
+                var password = _configuration.GetValue<string>("TOTVSApi:Password");
+                var tokenEndpoint = _configuration.GetValue<string>("TOTVSApi:TokenEndpoint") ?? "/rest/api/oauth2/v1/token";
+
+                result["baseUrl"] = baseUrl;
+                result["configured"] = !string.IsNullOrWhiteSpace(baseUrl) && !string.IsNullOrWhiteSpace(password);
+
+                if (string.IsNullOrWhiteSpace(baseUrl))
+                {
+                    result["status"] = "Not Configured";
+                    result["error"] = "BaseUrl not set";
+                    return StatusCode(503, result);
+                }
+
+                var client = _httpClientFactory.CreateClient();
+                client.Timeout = TimeSpan.FromSeconds(10);
+
+                // 1. Verificar que la URL base responda
+                var sw = Stopwatch.StartNew();
+                try
+                {
+                    var baseResponse = await client.GetAsync(baseUrl.TrimEnd('/') + "/rest");
+                    result["baseUrlAccessible"] = true;
+                    result["baseUrlStatusCode"] = (int)baseResponse.StatusCode;
+                }
+                catch (Exception ex)
+                {
+                    result["baseUrlAccessible"] = false;
+                    result["baseUrlError"] = ex.Message;
+                    result["status"] = "Unreachable";
+                    return StatusCode(503, result);
+                }
+
+                // 2. Verificar autenticación OAuth2
+                if (!string.IsNullOrWhiteSpace(password))
+                {
+                    var tokenUrl = $"{baseUrl.TrimEnd('/')}{tokenEndpoint}?grant_type=password&username={username}&password={password}";
+
+                    try
+                    {
+                        var tokenResponse = await client.PostAsync(tokenUrl, null);
+                        sw.Stop();
+
+                        result["authenticationAttempted"] = true;
+                        result["authenticationStatusCode"] = (int)tokenResponse.StatusCode;
+                        result["responseTimeMs"] = sw.ElapsedMilliseconds;
+
+                        if (tokenResponse.IsSuccessStatusCode)
+                        {
+                            var content = await tokenResponse.Content.ReadAsStringAsync();
+                            var tokenData = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>(content);
+
+                            result["authenticationSuccess"] = true;
+                            result["tokenObtained"] = tokenData?.ContainsKey("access_token") == true;
+                            result["status"] = "Healthy";
+
+                            // 3. Verificar endpoints de datos si obtuvimos token
+                            if (tokenData?.ContainsKey("access_token") == true)
+                            {
+                                var accessToken = tokenData["access_token"].ToString();
+                                var endpoints = new Dictionary<string, object>();
+
+                                var productsEndpoint = _configuration.GetValue<string>("TOTVSApi:ProductsEndpoint");
+                                var customersEndpoint = _configuration.GetValue<string>("TOTVSApi:CustomersEndpoint");
+                                var ordersEndpoint = _configuration.GetValue<string>("TOTVSApi:OrdersEndpoint");
+
+                                if (!string.IsNullOrWhiteSpace(productsEndpoint))
+                                {
+                                    endpoints["products"] = await CheckTOTVSEndpoint(client, baseUrl, productsEndpoint, accessToken);
+                                }
+                                if (!string.IsNullOrWhiteSpace(customersEndpoint))
+                                {
+                                    endpoints["customers"] = await CheckTOTVSEndpoint(client, baseUrl, customersEndpoint, accessToken);
+                                }
+                                if (!string.IsNullOrWhiteSpace(ordersEndpoint))
+                                {
+                                    endpoints["orders"] = await CheckTOTVSEndpoint(client, baseUrl, ordersEndpoint, accessToken);
+                                }
+
+                                result["endpoints"] = endpoints;
+                            }
+
+                            return Ok(result);
+                        }
+                        else
+                        {
+                            var errorContent = await tokenResponse.Content.ReadAsStringAsync();
+                            result["authenticationSuccess"] = false;
+                            result["error"] = $"Authentication failed: {tokenResponse.StatusCode}";
+                            result["errorDetails"] = errorContent;
+                            result["status"] = "Authentication Failed";
+                            return StatusCode(503, result);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        result["authenticationAttempted"] = true;
+                        result["authenticationSuccess"] = false;
+                        result["error"] = ex.Message;
+                        result["status"] = "Authentication Error";
+                        return StatusCode(503, result);
+                    }
+                }
+                else
+                {
+                    result["status"] = "Credentials Not Configured";
+                    return StatusCode(503, result);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error checking TOTVS API health");
+                result["status"] = "Error";
+                result["error"] = ex.Message;
+                return StatusCode(500, result);
+            }
+        }
+
+        private async Task<object> CheckTOTVSEndpoint(HttpClient client, string baseUrl, string endpoint, string accessToken)
+        {
+            try
+            {
+                var url = baseUrl.TrimEnd('/') + endpoint;
+                var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Add("Authorization", $"Bearer {accessToken}");
+
+                // Agregar tenantId header si está configurado
+                var tenantId = _configuration.GetValue<string>("TOTVSApi:TenantId");
+                if (!string.IsNullOrWhiteSpace(tenantId))
+                {
+                    request.Headers.Add("tenantId", tenantId);
+                }
+
+                var sw = Stopwatch.StartNew();
+                var response = await client.SendAsync(request);
+                sw.Stop();
+
+                return new
+                {
+                    accessible = true,
+                    statusCode = (int)response.StatusCode,
+                    status = response.StatusCode.ToString(),
+                    responseTimeMs = sw.ElapsedMilliseconds,
+                    url = url
+                };
+            }
+            catch (Exception ex)
+            {
+                return new
+                {
+                    accessible = false,
+                    error = ex.Message
+                };
+            }
+        }
     }
 }

@@ -658,7 +658,7 @@ namespace BackendV2.Controllers
                     catch { }
 
                     // If status not in required range, return error
-                    if (!(statusValue >= 900 && statusValue <= 999))
+                    if (!((statusValue >= 900 && statusValue <= 999) || statusValue == 1300))
                     {
                         return BadRequest("La orden no cumple el estado requerido para ser puesta en marcha.");
                     }
@@ -1333,6 +1333,86 @@ namespace BackendV2.Controllers
             {
                 _logger.LogError(ex, "Error getting product list for order {ProductionOrder}", productionOrder);
                 return StatusCode(500, $"Error getting product list: {ex.Message}");
+            }
+        }
+
+        // PUT -> Update order status by productionOrder and newStatus
+        [HttpPut("status/{productionOrder}")]
+        public async Task<IActionResult> StatusUpdate(int productionOrder, [FromQuery] int newStatus)
+        {
+            var cs = _configuration.GetConnectionString("DefaultConnection");
+            if (string.IsNullOrWhiteSpace(cs))
+            {
+                _logger.LogWarning("DefaultConnection not configured.");
+                return StatusCode(500, "Connection string not configured.");
+            }
+
+            try
+            {
+                await using var conn = new SqlConnection(cs);
+                await using var cmd = new SqlCommand("CSP_ZANCANER_ORDERS_UPDATE_STATUS_BY_ORDER", conn)
+                {
+                    CommandType = CommandType.StoredProcedure
+                };
+
+                cmd.Parameters.AddWithValue("@NEW_STATUS", newStatus);
+                cmd.Parameters.AddWithValue("@ORDER", productionOrder);
+
+                await conn.OpenAsync();
+                var rowsAffected = await cmd.ExecuteNonQueryAsync();
+
+                if (rowsAffected == 0)
+                {
+                    return NotFound($"Order {productionOrder} not found.");
+                }
+
+                _logger.LogInformation("Updated order {Order} status to {Status}", productionOrder, newStatus);
+                return NoContent();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error updating status for order {Order}", productionOrder);
+                return StatusCode(500, $"Error updating order status: {ex.Message}");
+            }
+        }
+
+        // POST -> Reinitialize order: updates order status to 100
+        [HttpPost("reinitialize/{order}")]
+        public async Task<IActionResult> Reinitialize(int order)
+        {
+            var cs = _configuration.GetConnectionString("DefaultConnection");
+            if (string.IsNullOrWhiteSpace(cs))
+            {
+                _logger.LogWarning("DefaultConnection not configured.");
+                return StatusCode(500, "Connection string not configured.");
+            }
+
+            try
+            {
+                await using var conn = new SqlConnection(cs);
+                await using var cmd = new SqlCommand("CSP_ZANCANER_ORDERS_UPDATE_STATUS_BY_ORDER", conn)
+                {
+                    CommandType = CommandType.StoredProcedure
+                };
+
+                cmd.Parameters.AddWithValue("@ORDER", order);
+                cmd.Parameters.AddWithValue("@NEW_STATUS", 100);
+
+                await conn.OpenAsync();
+                var rowsAffected = await cmd.ExecuteNonQueryAsync();
+
+                if (rowsAffected == 0)
+                {
+                    return NotFound($"Order {order} not found.");
+                }
+
+                _logger.LogInformation("Reinitialized order {Order} with status 100", order);
+                return Ok(new { message = "Orden reinicializada exitosamente", order, newStatus = 100 });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error reinitializing order {Order}", order);
+                return StatusCode(500, $"Error reinitializing order: {ex.Message}");
             }
         }
     }

@@ -1,4 +1,5 @@
 using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi.Models;
 using BackendV2.Services;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -20,11 +21,19 @@ builder.Services.AddCors(options =>
 // Register DbLogService and IDbLogService
 builder.Services.AddScoped<IDbLogService, DbLogService>();
 
+// Register TOTVS Data Sync Service
+builder.Services.AddScoped<ITOTVSDataSyncService, TOTVSDataSyncService>();
+
 // Register IHttpClientFactory
 builder.Services.AddHttpClient();
 
-// Register recurring hosted service
+// Register Health Checks
+builder.Services.AddHealthChecks()
+    .AddCheck<TOTVSApiHealthCheck>("totvs_api", tags: new[] { "totvs", "external" });
+
+// Register recurring hosted services
 builder.Services.AddHostedService<RecurringHostedService>();
+builder.Services.AddHostedService<TotvsRecurringHostedService>();
 
 // Add Swagger/OpenAPI
 builder.Services.AddEndpointsApiExplorer();
@@ -53,5 +62,13 @@ app.UseHttpsRedirection();
 app.UseCors("AllowAll");
 
 app.UseAuthorization();
+
+// Map health check endpoints
+app.MapHealthChecks("/health");
+app.MapHealthChecks("/health/totvs", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+{
+    Predicate = (check) => check.Tags.Contains("totvs")
+});
+
 app.MapControllers();
 app.Run();

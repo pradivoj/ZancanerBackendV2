@@ -11,4 +11,9 @@
     <PackageReference Include="Microsoft.Data.SqlClient" Version="6.1.1" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- Asegura que la carpeta "logs" (para stdout de IIS/ANCM) se cree en el directorio de publicación -->
+    <Content Include="logs\.gitkeep" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
