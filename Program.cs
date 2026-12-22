@@ -40,7 +40,8 @@ builder.Services.AddSwaggerGen(c =>
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
+var enableSwaggerInProduction = builder.Configuration.GetValue<bool>("Swagger:EnableInProduction");
+if (app.Environment.IsDevelopment() || enableSwaggerInProduction)
 {
     app.UseSwagger();
     app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "BackendV2 API v1"));

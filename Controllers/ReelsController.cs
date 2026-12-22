@@ -165,7 +165,11 @@ namespace BackendV2.Controllers
                 json = JsonSerializer.Serialize(payload);
 
                 var client = _httpClientFactory.CreateClient();
-                var request = new HttpRequestMessage(HttpMethod.Post, "http://93.41.138.207:88/ZncWebApi/Reels/CreateSet")
+                var baseUrl = _configuration.GetValue<string>("ExternalApi:BaseUrl");
+                if (string.IsNullOrWhiteSpace(baseUrl)) baseUrl = "http://93.41.138.207:88";
+                baseUrl = baseUrl.TrimEnd('/');
+                var createSetUrl = baseUrl + "/ZncWebApi/Reels/CreateSet";
+                var request = new HttpRequestMessage(HttpMethod.Post, createSetUrl)
                 {
                     Content = new StringContent(json, Encoding.UTF8, "application/json")
                 };
@@ -180,7 +184,7 @@ namespace BackendV2.Controllers
                     _logger.LogError(ex, "Error calling external CreateSet API for order {Order}", dto.ProductionOrder);
                     try { await _dbLog.LogAsync(dto.UserID, "CREATE_SET_EXTERNAL_FAILED", $"Production_Order={dto.ProductionOrder}", dto.MessageId, ex.ToString()); } catch { }
                     try { transaction.Rollback(); } catch { }
-                    return StatusCode(502, $"Failed to call external CreateSet API: {ex.Message}");
+                    return StatusCode(502, $"Failed tMaquinas/Getmaquinascortadoraso call external CreateSet API: {ex.Message}");
                 }
 
                 using (response)
@@ -253,6 +257,214 @@ namespace BackendV2.Controllers
                 try { transaction.Rollback(); } catch { }
 
                 return StatusCode(500, new { error = "An error occurred while creating the reel event.", message = ex.Message, rollback = true });
+            }
+        }
+
+        [HttpDelete("events/{messageId}/{userId}/{productionOrder}")]
+        public async Task<IActionResult> DeleteReelsEvent(Guid messageId, int userId, int productionOrder)
+        {
+            if (messageId == Guid.Empty) return BadRequest("messageId is required.");
+
+            var cs = _configuration.GetConnectionString("DefaultConnection");
+            if (string.IsNullOrWhiteSpace(cs))
+            {
+                _logger.LogError("DefaultConnection string is not configured.");
+                return StatusCode(500, "Internal server error: Database connection not configured.");
+            }
+
+            // Bitacora: Start
+            try { await _dbLog.LogAsync(userId, "DeleteReelEventStart", $"MessageId={messageId}", messageId, string.Empty); } catch { }
+
+            await using var conn = new SqlConnection(cs);
+            await conn.OpenAsync();
+
+            using var transaction = (SqlTransaction)await conn.BeginTransactionAsync();
+
+            try
+            {
+                // 1) Call local SP to mark/delete the reels event by MESSAGEID
+                var cmdDel = new SqlCommand("CSP_ZANCANER_REELS_EVENTS_DELETE", conn, transaction)
+                {
+                    CommandType = CommandType.StoredProcedure
+                };
+                cmdDel.Parameters.AddWithValue("@MESSAGEID", messageId);
+
+                var rows = await cmdDel.ExecuteNonQueryAsync();
+
+                if (rows == 0)
+                {
+                    await transaction.RollbackAsync();
+                    return NotFound("No reels event found for the provided messageId.");
+                }
+
+                // 2) Call external API to delete remote set
+                var payload = new
+                {
+                    messageType = "DELETE_SET",
+                    messageId = messageId.ToString(),
+                    productionOrder = productionOrder.ToString(),
+                    originalMessageId = messageId.ToString()
+                };
+
+                var json = JsonSerializer.Serialize(payload);
+                var client = _httpClientFactory.CreateClient();
+                var baseUrl = _configuration.GetValue<string>("ExternalApi:BaseUrl");
+                if (string.IsNullOrWhiteSpace(baseUrl)) baseUrl = "http://93.41.138.207:88";
+                baseUrl = baseUrl.TrimEnd('/');
+                var deleteSetUrl = baseUrl + "/ZncWebApi/Reels/DeleteSet";
+                var request = new HttpRequestMessage(HttpMethod.Delete, deleteSetUrl)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json")
+                };
+
+                HttpResponseMessage? response = null;
+                string externalRespTextForLog = string.Empty;
+                try
+                {
+                    response = await client.SendAsync(request);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Error calling external DeleteSet API for messageId {MessageId}", messageId);
+                    // Bitacora: log external fail with error message
+                    try { await _dbLog.LogAsync(userId, "DELETE_SET_EXTERNAL_FAILED", $"MessageId={messageId}", messageId, ex.ToString()); } catch { }
+                    // Bitacora: log sent JSON
+                    try { await _dbLog.LogAsync(userId, "DeleteReelsEventInfo", $"MessageId={messageId}", messageId, json); } catch { }
+                    try { await transaction.RollbackAsync(); } catch { }
+                    // Bitacora: End
+                    try { await _dbLog.LogAsync(userId, "DeleteReelEventEnd", $"MessageId={messageId}", messageId, "FAILED: Exception on external call"); } catch { }
+                    return StatusCode(502, $"Failed to call external DeleteSet API: {ex.Message}");
+                }
+
+                using (response)
+                {
+                    var respText = string.Empty;
+                    try { respText = await response.Content.ReadAsStringAsync(); } catch { }
+                    externalRespTextForLog = respText;
+
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        _logger.LogError("External DeleteSet API returned status {Status} for messageId {MessageId}. Response: {Response}", response.StatusCode, messageId, respText);
+                        // Bitacora: log external fail with error or response body
+                        var errMsg = !string.IsNullOrWhiteSpace(respText) ? respText : $"HTTP {response.StatusCode}";
+                        try { await _dbLog.LogAsync(userId, "DELETE_SET_EXTERNAL_FAILED", $"MessageId={messageId}", messageId, errMsg); } catch { }
+                        // Bitacora: log sent JSON
+                        try { await _dbLog.LogAsync(userId, "DeleteReelsEventInfo", $"MessageId={messageId}", messageId, json); } catch { }
+                        try { await transaction.RollbackAsync(); } catch { }
+                        // Bitacora: End
+                        try { await _dbLog.LogAsync(userId, "DeleteReelEventEnd", $"MessageId={messageId}", messageId, $"FAILED: {errMsg}"); } catch { }
+
+                        if (TryBuildMinimalResult(respText, out var minimalObj))
+                        {
+                            return StatusCode(502, new { error = "External DeleteSet failed", body = minimalObj });
+                        }
+
+                        return StatusCode(502, new { error = "External DeleteSet failed", status = (int)response.StatusCode, body = respText });
+                    }
+
+                    // logical result check
+                    try
+                    {
+                        using var parsed = JsonDocument.Parse(respText);
+                        if (parsed.RootElement.ValueKind == JsonValueKind.Object && parsed.RootElement.TryGetProperty("result", out var resultEl))
+                        {
+                            var resultStr = resultEl.GetString();
+                            if (!string.Equals(resultStr, "OK", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _logger.LogError("External DeleteSet returned non-OK result for messageId {MessageId}. Body: {Body}", messageId, respText);
+                                // Bitacora: log external fail with response body
+                                try { await _dbLog.LogAsync(userId, "DELETE_SET_EXTERNAL_FAILED", $"MessageId={messageId}", messageId, respText); } catch { }
+                                // Bitacora: log sent JSON
+                                try { await _dbLog.LogAsync(userId, "DeleteReelsEventInfo", $"MessageId={messageId}", messageId, json); } catch { }
+                                try { await transaction.RollbackAsync(); } catch { }
+                                // Bitacora: End
+                                try { await _dbLog.LogAsync(userId, "DeleteReelEventEnd", $"MessageId={messageId}", messageId, $"FAILED: {respText}"); } catch { }
+
+                                if (TryBuildMinimalResult(respText, out var minimalObj))
+                                {
+                                    return StatusCode(502, new { error = "External DeleteSet returned non-OK result", body = minimalObj });
+                                }
+
+                                return StatusCode(502, new { error = "External DeleteSet returned non-OK result", body = respText });
+                            }
+                        }
+                    }
+                    catch (JsonException) { }
+                }
+
+                // 3) external OK -> commit local transaction
+                await transaction.CommitAsync();
+
+                // After successful commit, record external success and the delete event in bitacora
+                try { await _dbLog.LogAsync(userId, "DELETE_SET_EXTERNAL", $"MessageId={messageId}", messageId, externalRespTextForLog); } catch { }
+                try { await _dbLog.LogAsync(userId, "DELETE_REEL_EVENT", $"MessageId={messageId}", messageId, string.Empty); } catch { }
+                // Bitacora: End
+                try { await _dbLog.LogAsync(userId, "DeleteReelEventEnd", $"MessageId={messageId}", messageId, "OK"); } catch { }
+
+                return NoContent();
+            }
+            catch (SqlException sqlEx)
+            {
+                _logger.LogError(sqlEx, "SQL error deleting reels event for messageId {MessageId}. Rolling back.", messageId);
+                try { await _dbLog.LogAsync(userId, "DELETE_REEL_EVENT_DB_FAILED", $"MessageId={messageId}", messageId, sqlEx.ToString()); } catch { }
+                try { await transaction.RollbackAsync(); } catch { }
+                // Bitacora: End
+                try { await _dbLog.LogAsync(userId, "DeleteReelEventEnd", $"MessageId={messageId}", messageId, $"FAILED: {sqlEx.Message}"); } catch { }
+                return StatusCode(500, new { error = "Database error occurred while deleting reels event.", message = sqlEx.Message, sqlErrorNumber = sqlEx.Number, rollback = true });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error deleting reels event for messageId {MessageId}. Rolling back.", messageId);
+                try { await _dbLog.LogAsync(userId, "DELETE_REEL_EVENT_FAILED", $"MessageId={messageId}", messageId, ex.ToString()); } catch { }
+                try { await transaction.RollbackAsync(); } catch { }
+                // Bitacora: End
+                try { await _dbLog.LogAsync(userId, "DeleteReelEventEnd", $"MessageId={messageId}", messageId, $"FAILED: {ex.Message}"); } catch { }
+                return StatusCode(500, new { error = "An error occurred while deleting the reels event.", message = ex.Message, rollback = true });
+            }
+        }
+
+        [HttpGet("GetActiveReels")]
+        public async Task<IActionResult> GetActiveReels()
+        {
+            var cs = _configuration.GetConnectionString("DefaultConnection");
+            if (string.IsNullOrWhiteSpace(cs))
+            {
+                _logger.LogWarning("DefaultConnection not configured.");
+                return StatusCode(500, "Connection string not configured.");
+            }
+
+            try
+            {
+                var result = new List<Dictionary<string, object>>();
+
+                await using var conn = new SqlConnection(cs);
+                await using var cmd = new SqlCommand("CSP_ZANCANER_REELS_GET_ACTIVE", conn)
+                {
+                    CommandType = CommandType.StoredProcedure
+                };
+
+                await conn.OpenAsync();
+                await using var reader = await cmd.ExecuteReaderAsync();
+
+                while (await reader.ReadAsync())
+                {
+                    var row = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < reader.FieldCount; i++)
+                    {
+                        var name = reader.GetName(i);
+                        var value = reader.IsDBNull(i) ? null : reader.GetValue(i);
+                        row[name] = value ?? DBNull.Value;
+                    }
+
+                    result.Add(row);
+                }
+
+                return Ok(result);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error retrieving active reels");
+                return StatusCode(500, $"Error retrieving active reels: {ex.Message}");
             }
         }
     }

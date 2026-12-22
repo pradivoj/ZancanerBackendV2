@@ -161,7 +161,9 @@ namespace BackendV2.Controllers
                 if (dto.ORDER.HasValue)
                 {
                     var client = _httpClientFactory.CreateClient();
-                    var getEndpoint = $"http://93.41.138.207:88/ZncWebApi/ProductionOrder/GetOrder/{dto.ORDER.Value}";
+                    var baseUrl = _configuration.GetValue<string>("ExternalApi:BaseUrl") ?? "http://93.41.138.207:88";
+                    baseUrl = baseUrl.TrimEnd('/');
+                    var getEndpoint = baseUrl + $"/ZncWebApi/ProductionOrder/GetOrder/{dto.ORDER.Value}";
                     try
                     {
                         var getResp = await client.GetAsync(getEndpoint);
@@ -420,7 +422,9 @@ namespace BackendV2.Controllers
                     var json = JsonSerializer.Serialize(payload);
 
                     var client = _httpClientFactory.CreateClient();
-                    var request = new HttpRequestMessage(HttpMethod.Delete, "http://93.41.138.207:88/ZncWebApi/ProductionOrder/DeleteOrder")
+                    var baseUrl = _configuration.GetValue<string>("ExternalApi:BaseUrl") ?? "http://93.41.138.207:88";
+                    baseUrl = baseUrl.TrimEnd('/');
+                    var request = new HttpRequestMessage(HttpMethod.Delete, baseUrl + "/ZncWebApi/ProductionOrder/DeleteOrder")
                     {
                         Content = new StringContent(json, Encoding.UTF8, "application/json")
                     };
@@ -688,7 +692,9 @@ namespace BackendV2.Controllers
 
                 var json = JsonSerializer.Serialize(payload);
                 var client = _httpClientFactory.CreateClient();
-                var request = new HttpRequestMessage(HttpMethod.Post, "http://93.41.138.207:88/ZncWebApi/ProductionOrder/StartOrder")
+                var baseUrl = _configuration.GetValue<string>("ExternalApi:BaseUrl") ?? "http://93.41.138.207:88";
+                baseUrl = baseUrl.TrimEnd('/');
+                var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/ZncWebApi/ProductionOrder/StartOrder")
                 {
                     Content = new StringContent(json, Encoding.UTF8, "application/json")
                 };
@@ -1026,7 +1032,9 @@ namespace BackendV2.Controllers
 
                 var json = JsonSerializer.Serialize(payload);
                 var client = _httpClientFactory.CreateClient();
-                var request = new HttpRequestMessage(HttpMethod.Post, "http://93.41.138.207:88/ZncWebApi/ProductionOrder/StopOrder")
+                var baseUrl = _configuration.GetValue<string>("ExternalApi:BaseUrl") ?? "http://93.41.138.207:88";
+                baseUrl = baseUrl.TrimEnd('/');
+                var request = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/ZncWebApi/ProductionOrder/StopOrder")
                 {
                     Content = new StringContent(json, Encoding.UTF8, "application/json")
                 };

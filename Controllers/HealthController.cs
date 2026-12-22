@@ -5,6 +5,8 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Data.SqlClient;
 using System.Net.Http;
+using System.Diagnostics;
+using System.Collections.Generic;
 
 namespace BackendV2.Controllers
 {
@@ -47,26 +49,86 @@ namespace BackendV2.Controllers
         public async Task<IActionResult> Ready()
         {
             var healthy = true;
-            var cs = _configuration.GetConnectionString("DefaultConnection");
 
-            var dbCheck = new { ok = true, error = string.Empty };
+            // Gather configuration provider info for DefaultConnection
+            var providerInfo = new List<object>();
+            string providerUsed = string.Empty;
+            string cs = _configuration.GetConnectionString("DefaultConnection");
+
+            if (_configuration is IConfigurationRoot root)
+            {
+                foreach (var provider in root.Providers)
+                {
+                    try
+                    {
+                        provider.TryGet("ConnectionStrings:DefaultConnection", out var provVal);
+                        var has = !string.IsNullOrWhiteSpace(provVal);
+                        var masked = has ? (provVal.Length > 60 ? provVal.Substring(0, 60) + "..." : provVal) : string.Empty;
+
+                        providerInfo.Add(new
+                        {
+                            provider = provider.GetType().Name,
+                            hasValue = has,
+                            value = masked
+                        });
+
+                        if (has && string.IsNullOrWhiteSpace(providerUsed) && provVal == cs)
+                        {
+                            providerUsed = provider.GetType().Name;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        // ignore provider errors but log
+                        _logger.LogDebug(ex, "Error inspecting configuration provider {Provider}", provider.GetType().FullName);
+                    }
+                }
+            }
+
+            // Enhanced DB check: include timings, server version and a lightweight query result
+            object dbCheck = new { ok = true, error = string.Empty };
             if (string.IsNullOrWhiteSpace(cs))
             {
-                dbCheck = new { ok = false, error = "DefaultConnection not configured" };
+                dbCheck = new { ok = false, error = "DefaultConnection not configured", configProviders = providerInfo };
                 healthy = false;
             }
             else
             {
                 try
                 {
+                    var openSw = Stopwatch.StartNew();
                     await using var conn = new SqlConnection(cs);
-                    var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(5));
                     await conn.OpenAsync(cts.Token);
+                    openSw.Stop();
+
+                    string serverVersion = conn.ServerVersion ?? string.Empty;
+
+                    // Run lightweight query SELECT 1
+                    var querySw = Stopwatch.StartNew();
+                    await using var cmd = new SqlCommand("SELECT 1", conn);
+                    var scalar = await cmd.ExecuteScalarAsync(cts.Token);
+                    querySw.Stop();
+
+                    var queryOk = scalar != null && Convert.ToInt32(scalar) == 1;
+
+                    dbCheck = new
+                    {
+                        ok = queryOk,
+                        error = queryOk ? string.Empty : "Query returned unexpected result",
+                        serverVersion = serverVersion,
+                        connectionOpenMs = openSw.ElapsedMilliseconds,
+                        queryMs = querySw.ElapsedMilliseconds,
+                        configProviders = providerInfo,
+                        providerUsed = providerUsed
+                    };
+
+                    if (!queryOk) healthy = false;
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogWarning(ex, "Health readiness: DB connection failed");
-                    dbCheck = new { ok = false, error = ex.Message };
+                    _logger.LogWarning(ex, "Health readiness: DB connection or query failed");
+                    dbCheck = new { ok = false, error = ex.Message, configProviders = providerInfo };
                     healthy = false;
                 }
             }

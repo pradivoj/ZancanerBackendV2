@@ -40,10 +40,41 @@ namespace BackendV2.Services
             if (intervalSeconds < 5) intervalSeconds = 5; // minimum safe interval
 
             var procName = _configuration.GetValue<string>("RecurringService:ProcedureName") ?? "CSP_ZANCANER_ORDERS_SENT_DATA_TO_ZANCANCER_API";
-            var externalEndpoint = _configuration.GetValue<string>("RecurringService:ExternalEndpoint") ?? "http://93.41.138.207:88/ZncWebApi/ProductionOrder/CreateOrder";
+
+            // Build external endpoints from ExternalApi:BaseUrl when available
+            var baseUrl = _configuration.GetValue<string>("ExternalApi:BaseUrl");
+            string createOrderUrl;
+            string getOrderUrlTemplate;
+            if (!string.IsNullOrWhiteSpace(baseUrl))
+            {
+                baseUrl = baseUrl.TrimEnd('/');
+                createOrderUrl = baseUrl + "/ZncWebApi/ProductionOrder/CreateOrder";
+                getOrderUrlTemplate = baseUrl + "/ZncWebApi/ProductionOrder/GetOrder/{0}";
+            }
+            else
+            {
+                // fallback to previous configuration keys or legacy URL
+                createOrderUrl = baseUrl + "/ZncWebApi/ProductionOrder/CreateOrder";
+
+#pragma warning disable CS8600 // Se va a convertir un literal nulo o un posible valor nulo en un tipo que no acepta valores NULL
+                getOrderUrlTemplate = _configuration.GetValue<string>("ExternalApi:GetOrderUrlTemplate");
+#pragma warning restore CS8600 // Se va a convertir un literal nulo o un posible valor nulo en un tipo que no acepta valores NULL
+                if (string.IsNullOrWhiteSpace(getOrderUrlTemplate))
+                {
+                    if (createOrderUrl.Contains("/ProductionOrder/CreateOrder"))
+                    {
+                        getOrderUrlTemplate = createOrderUrl.Replace("/ProductionOrder/CreateOrder", "/ProductionOrder/GetOrder/{0}");
+                    }
+                    else
+                    {
+                        getOrderUrlTemplate = createOrderUrl.TrimEnd('/') + "/ProductionOrder/GetOrder/{0}";
+                    }
+                }
+            }
+
             var httpClientTimeoutSeconds = _configuration.GetValue<int?>("RecurringService:HttpTimeoutSeconds") ?? 30;
 
-            _logger.LogInformation("RecurringHostedService started. Interval: {Interval}s, Procedure: {Proc}, Endpoint: {Endpoint}", intervalSeconds, procName, externalEndpoint);
+            _logger.LogInformation("RecurringHostedService started. Interval: {Interval}s, Procedure: {Proc}, CreateOrderEndpoint: {Endpoint}", intervalSeconds, procName, createOrderUrl);
 
             while (!stoppingToken.IsCancellationRequested)
             {
@@ -139,7 +170,7 @@ namespace BackendV2.Services
 
                             // Build a CURL command representation for debugging / bitacora
                             var curlBody = json.Replace("'", "\\'");
-                            var curlCommand = $"curl -X 'POST' '{externalEndpoint}' -H 'accept: application/json' -H 'Content-Type: application/json' -d '{curlBody}'";
+                            var curlCommand = $"curl -X 'POST' '{createOrderUrl}' -H 'accept: application/json' -H 'Content-Type: application/json' -d '{curlBody}'";
                             _logger.LogInformation("Outgoing CURL: {Curl}", curlCommand);
 
                              using var content = new StringContent(json);
@@ -155,16 +186,8 @@ namespace BackendV2.Services
                             {
                                 try
                                 {
-                                    // compute GetOrder endpoint
-                                    string getEndpoint;
-                                    if (externalEndpoint.Contains("/ProductionOrder/CreateOrder"))
-                                    {
-                                        getEndpoint = externalEndpoint.Replace("/ProductionOrder/CreateOrder", $"/ProductionOrder/GetOrder/{productionOrderInt}");
-                                    }
-                                    else
-                                    {
-                                        getEndpoint = externalEndpoint.TrimEnd('/') + $"/ProductionOrder/GetOrder/{productionOrderInt}";
-                                    }
+                                    // Build GetOrder endpoint from configured template
+                                    var getEndpoint = string.Format(getOrderUrlTemplate, productionOrderInt);
 
                                     _logger.LogInformation("Checking external existence with GET {GetEndpoint}", getEndpoint);
                                     var getResp = await client.GetAsync(getEndpoint, stoppingToken);
@@ -197,7 +220,7 @@ namespace BackendV2.Services
                             {
                                 if (!skipSendBecauseExists)
                                 {
-                                 response = await client.PostAsync(externalEndpoint, content, stoppingToken);
+                                 response = await client.PostAsync(createOrderUrl, content, stoppingToken);
                                  if (response.IsSuccessStatusCode)
                                  {
                                      // Read response body to detect logical errors even when HTTP 200

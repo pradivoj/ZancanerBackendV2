@@ -37,6 +37,13 @@ namespace BackendV2.Controllers
             {
                 var result = new List<Dictionary<string, object>>();
 
+                // Insert default unassigned machine as first item
+                result.Add(new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["IdMaq"] = 0,
+                    ["descripcion"] = "Máquina sin asignar"
+                });
+
                 await using var conn = new SqlConnection(cs);
                 await using var cmd = new SqlCommand("CSP_ZANCANER_LISTAR_MAQUINAS_CORTADORAS", conn)
                 {
